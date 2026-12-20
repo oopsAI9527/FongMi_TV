@@ -12,20 +12,18 @@ import com.fongmi.android.tv.utils.ResUtil;
 import com.github.catvod.net.Download;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.UriUtil;
+import com.google.common.util.concurrent.SettableFuture;
 import com.google.gson.JsonObject;
 import com.orhanobut.logger.Logger;
 import com.tvbus.engine.Listener;
 import com.tvbus.engine.TVCore;
 
 import java.io.File;
-import java.util.concurrent.CountDownLatch;
 
-public class TVBus implements Source.Extractor, Listener {
+public class TVBus implements Source.Extractor {
 
     private static final String TAG = TVBus.class.getSimpleName();
-    private CountDownLatch latch;
-    private TVCore tvcore;
-    private String hls;
+    private Session session;
     private Core core;
 
     @Override
@@ -33,13 +31,14 @@ public class TVBus implements Source.Extractor, Listener {
         return "tvbus".equals(UriUtil.scheme(uri));
     }
 
-    private void init(Core core) {
+    private Session init(Core core) throws ExtractException {
         try {
             App.get().setHook(core.getHook());
-            tvcore = new TVCore(getPath(core.getSo())).listener(this).auth(core.getAuth()).name(core.getName()).pass(core.getPass()).domain(core.getDomain()).broker(core.getBroker());
-            for (Core.Option option : core.getOption()) tvcore.option(option.getKey(), option.getValues());
-            tvcore.serv(0).play(8902).mode(1).init();
-        } catch (Exception ignored) {
+            return new Session(getPath(core.getSo()), core);
+        } catch (RuntimeException | UnsatisfiedLinkError e) {
+            ExtractException error = new ExtractException(ResUtil.getString(R.string.error_play_url));
+            error.initCause(e);
+            throw error;
         } finally {
             App.get().setHook(null);
         }
@@ -53,13 +52,10 @@ public class TVBus implements Source.Extractor, Listener {
 
     @Override
     public String fetch(String url) throws Exception {
-        Core c = LiveConfig.get().getHome().getCore();
-        if (core != null && !core.equals(c)) change();
-        if (tvcore == null) init(core = c);
-        latch = new CountDownLatch(1);
-        tvcore.start(url);
-        latch.await();
-        return check();
+        Core config = LiveConfig.get().getHome().getCore();
+        if (core != null && !core.equals(config)) change();
+        if (session == null) session = init(core = config);
+        return session.fetch(url);
     }
 
     private void change() throws Exception {
@@ -68,56 +64,80 @@ public class TVBus implements Source.Extractor, Listener {
         throw new ExtractException(ResUtil.getString(R.string.error_play_url));
     }
 
-    private String check() throws Exception {
-        if (hls == null) return "";
-        if (!hls.startsWith("-")) return hls;
-        throw new ExtractException(ResUtil.getString(R.string.error_play_tvbus, hls));
-    }
-
     @Override
     public void stop() {
-        if (tvcore != null) tvcore.stop();
-        hls = null;
+        if (session != null) session.tvcore.stop();
     }
 
     @Override
     public void exit() {
-        if (tvcore != null) tvcore.stop();
-        hls = null;
+        Session session = this.session;
+        this.session = null;
+        if (session != null) session.tvcore.quit();
     }
 
-    @Override
-    public void onPrepared(String result) {
-        Logger.t(TAG).d(result);
-        JsonObject json = App.gson().fromJson(result, JsonObject.class);
-        if (json.get("hls") == null) return;
-        hls = json.get("hls").getAsString();
-        latch.countDown();
-    }
+    private static class Session implements Listener {
 
-    @Override
-    public void onStop(String result) {
-        Logger.t(TAG).d(result);
-        JsonObject json = App.gson().fromJson(result, JsonObject.class);
-        hls = json.get("errno").getAsString();
-        if (hls.startsWith("-")) latch.countDown();
-    }
+        private final TVCore tvcore;
+        private volatile SettableFuture<String> pending;
 
-    @Override
-    public void onInited(String result) {
-        Logger.t(TAG).d(result);
-    }
+        Session(String path, Core core) {
+            tvcore = new TVCore(path);
+            try {
+                tvcore.listener(this).auth(core.getAuth()).name(core.getName()).pass(core.getPass()).domain(core.getDomain()).broker(core.getBroker());
+                for (Core.Option option : core.getOption()) tvcore.option(option.getKey(), option.getValues());
+                tvcore.serv(0).play(8902).mode(1).init();
+            } catch (RuntimeException | Error e) {
+                tvcore.quit();
+                throw e;
+            }
+        }
 
-    @Override
-    public void onStart(String result) {
-        Logger.t(TAG).d(result);
-    }
+        String fetch(String url) throws Exception {
+            SettableFuture<String> result = SettableFuture.create();
+            pending = result;
+            tvcore.start(url);
+            String hls = result.get();
+            if (hls.startsWith("-")) throw new ExtractException(ResUtil.getString(R.string.error_play_tvbus, hls));
+            return hls;
+        }
 
-    @Override
-    public void onInfo(String result) {
-    }
+        private void complete(String result) {
+            SettableFuture<String> pending = this.pending;
+            if (pending != null) pending.set(result);
+        }
 
-    @Override
-    public void onQuit(String result) {
+        @Override
+        public void onPrepared(String result) {
+            Logger.t(TAG).d(result);
+            JsonObject json = App.gson().fromJson(result, JsonObject.class);
+            if (json.get("hls") != null) complete(json.get("hls").getAsString());
+        }
+
+        @Override
+        public void onStop(String result) {
+            Logger.t(TAG).d(result);
+            JsonObject json = App.gson().fromJson(result, JsonObject.class);
+            String errno = json.get("errno").getAsString();
+            if (errno.startsWith("-")) complete(errno);
+        }
+
+        @Override
+        public void onInited(String result) {
+            Logger.t(TAG).d(result);
+        }
+
+        @Override
+        public void onStart(String result) {
+            Logger.t(TAG).d(result);
+        }
+
+        @Override
+        public void onInfo(String result) {
+        }
+
+        @Override
+        public void onQuit(String result) {
+        }
     }
 }
