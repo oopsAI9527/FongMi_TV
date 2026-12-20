@@ -128,7 +128,7 @@ public interface PlayerEngine {
         return null;
     }
 
-    record PreloadTransition(long previousPositionMs, long previousDurationMs) {
+    record PreloadTransition(long previousPositionMs, long previousDurationMs, Runnable removePreviousMediaItem) {
     }
 
     default boolean seekToNext() {

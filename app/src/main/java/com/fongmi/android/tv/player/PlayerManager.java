@@ -1740,9 +1740,11 @@ public class PlayerManager implements ParseCallback {
         endSpeedPress();
         PlayerEngine.Type previousType = engine.getType();
         PlaybackSnapshot snapshot = capturePlaybackSnapshot();
-        spec.setIsoEditionIndex(IsoDiscPreparation.isIso(MediaItemFactory.from(spec)) ? snapshot.selectedEditionIndex : C.INDEX_UNSET);
+        boolean iso = IsoDiscPreparation.isIso(MediaItemFactory.from(spec));
         ensureEngine(spec.checkUa());
-        long startPositionMs = prepareSourceRestart(snapshot, previousType != engine.getType());
+        boolean engineChanged = previousType != engine.getType();
+        spec.setIsoEdition(iso ? snapshot.getEditionForRestart(engineChanged) : null);
+        long startPositionMs = prepareSourceRestart(snapshot, engineChanged);
         setMediaItem(Constant.TIMEOUT_PLAY, startPositionMs, false);
         restorePlaybackSettings(snapshot);
     }
@@ -2276,8 +2278,12 @@ public class PlayerManager implements ParseCallback {
             PreloadRequest preload = preloadRequest;
             if (preload == null || playbackSource == null) return;
             PlayerEngine.PreloadTransition transition = engine.consumePreload(oldPosition, newPosition, () -> adoptPreloadedSource(preload));
-            if (transition == null || preloadRequest != preload || playbackSource == null || spec != preload.spec()) return;
-            applyPreloadTransition(preload, transition);
+            if (transition == null) return;
+            try {
+                if (preloadRequest == preload && playbackSource != null && spec == preload.spec()) applyPreloadTransition(preload, transition);
+            } finally {
+                transition.removePreviousMediaItem().run();
+            }
         }
 
         @Override

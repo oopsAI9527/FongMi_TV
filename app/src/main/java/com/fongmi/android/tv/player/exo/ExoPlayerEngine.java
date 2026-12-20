@@ -378,8 +378,7 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         prepareForNewMedia();
         effect.applyAudioEffect();
         preload.start(player, transition.source.getMediaItem());
-        transition.removePreviousMediaItem();
-        return new PreloadTransition(transition.previousPositionMs, transition.previousDurationMs);
+        return new PreloadTransition(transition.previousPositionMs, transition.previousDurationMs, transition::removePreviousMediaItem);
     }
 
     @Override
