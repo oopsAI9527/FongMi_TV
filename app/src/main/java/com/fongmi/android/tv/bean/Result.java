@@ -1,5 +1,6 @@
 package com.fongmi.android.tv.bean;
 
+import android.net.Uri;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.text.TextUtils;
@@ -15,11 +16,14 @@ import com.fongmi.android.tv.gson.HeaderAdapter;
 import com.fongmi.android.tv.gson.MsgAdapter;
 import com.fongmi.android.tv.gson.SkipAdapter;
 import com.fongmi.android.tv.gson.UrlAdapter;
+import com.fongmi.android.tv.player.PlaybackReporter;
 import com.fongmi.android.tv.player.extractor.SabrSource;
 import com.fongmi.android.tv.setting.DanmakuSetting;
 import com.fongmi.android.tv.utils.Util;
+import com.github.catvod.crawler.Spider;
 import com.github.catvod.utils.Auth;
 import com.github.catvod.utils.Trans;
+import com.google.gson.JsonObject;
 import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
 
@@ -34,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +81,11 @@ public class Result implements Parcelable {
     private transient List<Episode> resolvedEpisodes;
     private transient File torrentFile;
     private transient boolean direct;
+    private transient PlaybackReporter.Target playbackReporter;
+    private transient Map<Value, Auth.Context> smbAuth;
+
+    @SerializedName("playbackReport")
+    private JsonObject playbackReport;
 
     @SerializedName("msg")
     @JsonAdapter(MsgAdapter.class)
@@ -143,6 +153,34 @@ public class Result implements Parcelable {
     public static Result fromJson(String str) {
         Result result = objectFrom(str);
         return result == null ? empty() : result.trans();
+    }
+
+    public boolean hasPlaybackReport() {
+        return playbackReport != null;
+    }
+
+    public void bindPlaybackReporter(Spider spider, PlaybackReporter.Action action) {
+        if (hasPlaybackReport()) playbackReporter = new PlaybackReporter.Target(spider, action, playbackReport);
+    }
+
+    public boolean captureSmbAuth() {
+        for (Value value : getUrl().getValues()) {
+            String source = value.getV();
+            Uri uri = Uri.parse(source);
+            Uri clean = Auth.stripSmbUserInfo(uri);
+            if (clean == uri) continue;
+            Auth.Context smb = Auth.captureSmb(source);
+            if (smb == null) throw new IllegalArgumentException("Invalid SMB playback URL");
+            if (smbAuth == null) smbAuth = new IdentityHashMap<>();
+            smbAuth.put(value, smb);
+            value.setV(clean.toString());
+        }
+        return smbAuth != null;
+    }
+
+    @Nullable
+    public PlaybackReporter.Target getPlaybackReporter() {
+        return playbackReporter;
     }
 
     public static Result fromXml(String str) {
@@ -291,7 +329,11 @@ public class Result implements Parcelable {
     }
 
     public Auth.Context getAuth() {
-        return auth;
+        if (smbAuth == null) return auth;
+        Url sources = getUrl();
+        int position = sources.getPosition();
+        if (position < 0 || position >= sources.getValues().size()) return auth;
+        return smbAuth.getOrDefault(sources.getValues().get(position), auth);
     }
 
     public void setAuth(Auth.Context auth) {
